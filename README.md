@@ -8,6 +8,112 @@ durability guarantees, tested through fault simulation and real networked runs.
 The current implementation has one shard with three fixed voters. Sharding,
 a replicated metadata control plane, and placement-aware routing are planned.
 
+## Architecture and request flow
+
+One cluster contains three copies of the same shard. The leader coordinates
+requests; either follower can replace it after an election. Each process owns
+its data directory and runs the same Raft core and KV state machine.
+
+```mermaid
+flowchart TB
+    app["Application or CLI"] --> sdk["Rivet client<br/>routing, deadlines and write IDs"]
+    sdk -->|"GET / PUT / DELETE over gRPC"| n1
+
+    subgraph group["One shard · three fixed voters · quorum = two"]
+        subgraph leader["Node 1 · current leader"]
+            n1["Raft core + node driver<br/>KV state + retry sessions"]
+            n1 -->|"sync before dependent sends"| d1[("Node 1 data directory<br/>WAL + snapshot + log suffix")]
+        end
+        subgraph follower2["Node 2 · follower"]
+            n2["Raft core + node driver<br/>KV state + retry sessions"]
+            n2 -->|"sync before acknowledgement"| d2[("Node 2 data directory<br/>WAL + snapshot + log suffix")]
+        end
+        subgraph follower3["Node 3 · follower"]
+            n3["Raft core + node driver<br/>KV state + retry sessions"]
+            n3 -->|"sync before acknowledgement"| d3[("Node 3 data directory<br/>WAL + snapshot + log suffix")]
+        end
+        n1 <-->|"Raft messages<br/>over gRPC"| n2
+        n1 <-->|"Raft messages<br/>over gRPC"| n3
+    end
+
+    classDef client fill:#e8f0fe,stroke:#345b99,color:#142c50
+    classDef replica fill:#e7f5ee,stroke:#337757,color:#173e2a
+    classDef durable fill:#fff2d6,stroke:#9c742b,color:#513900
+    class app,sdk client
+    class n1,n2,n3 replica
+    class d1,d2,d3 durable
+    style group fill:#f8fafc,stroke:#94a3b8,color:#0f172a
+    style leader fill:#ffffff,stroke:#337757,color:#173e2a
+    style follower2 fill:#ffffff,stroke:#94a3b8,color:#0f172a
+    style follower3 fill:#ffffff,stroke:#94a3b8,color:#0f172a
+```
+
+The client can contact any configured node. A follower returns a leader hint;
+the client retries within its deadline. The roles above are examples, not fixed
+assignments. Each driver has one event-loop owner. Blue boxes are clients, green
+boxes are replica processes with applied state in memory, and gold cylinders
+hold durable files.
+
+### When a request succeeds
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client
+    participant L as Leader
+    participant D as Leader disk
+    participant F as Follower
+    participant FD as Follower disk
+    participant K as Leader KV state
+
+    C->>L: PUT / DELETE, or GET(key)
+    Note over L: A write proposes its command.<br/>A GET proposes an empty read barrier.
+    L->>D: Append Raft entry and sync
+    D-->>L: Durable
+    L->>F: AppendEntries over gRPC
+    F->>FD: Persist entries and term/vote changes, then sync
+    FD-->>F: Durable
+    F-->>L: Raft append acknowledgement
+    Note over L,F: Leader + one follower form a quorum.<br/>The third replica receives replication too.<br/>Its reply is not required for this commit.
+    L->>L: Advance commit index
+    L->>F: Announce commit index
+    Note over F: Apply committed entries locally.
+    L->>K: Apply committed entries in order
+    alt PUT or DELETE
+        K-->>L: Mutation or retained retry result
+        L-->>C: Write result
+    else GET
+        Note over K: Wait until the read barrier is applied.
+        L->>K: Read key
+        K-->>L: Value or not found
+        L-->>C: Read result
+    end
+```
+
+A transport receipt only means a peer accepted a message into its queue. The
+Raft acknowledgement shown above is a separate protocol message sent after
+persistence. If the leader loses quorum, it cannot complete either operation.
+A timed-out write can still commit; retry it using the same identity.
+
+### Catch-up after compaction
+
+```mermaid
+sequenceDiagram
+    participant L as Leader
+    participant F as Lagging follower
+    participant D as Follower disk
+    participant K as Follower KV state
+    Note over L: Committed prefix has been compacted.<br/>A snapshot includes KV data and retry sessions.
+    L->>F: InstallSnapshot(index, term, checkpoint)
+    F->>F: Validate checkpoint and included boundary
+    F->>D: Atomically publish snapshot, hard state and matching suffix
+    D-->>F: File and directory synced
+    F->>K: Restore KV data and retry sessions
+    F-->>L: Raft acknowledgement of installed boundary
+    L->>F: Replicate entries after snapshot
+    Note over F,K: Continue ordered application as commits arrive.
+```
+
 ## How it works
 
 PUT and DELETE return success after a majority has persisted the command and the
