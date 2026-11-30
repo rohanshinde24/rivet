@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"math/rand"
+	"os"
 	"sort"
 	"strings"
 	"testing"
@@ -183,6 +184,7 @@ func (s *sim) start(id NodeID) {
 	m := s.members[id]
 	node, err := NewNode(Config{
 		ID: id, Peers: s.ids,
+		PreVote: os.Getenv("RIVET_RAFT_IMPROVED") == "1", CheckQuorum: os.Getenv("RIVET_RAFT_IMPROVED") == "1",
 		// A distinct seed per member keeps them from campaigning in lockstep.
 		Seed: s.seed*1000 + int64(id),
 	}, m.write, m.hard)
@@ -287,7 +289,8 @@ func (s *sim) crashHere(m *simMember, p persistPoint) bool {
 
 func (s *sim) checkSendable(m *simMember, r Ready) {
 	for _, msg := range r.Messages {
-		if msg.Term != m.hard.Term {
+		// Pre-vote probes a future term without promising a durable vote.
+		if (msg.Type != MsgPreVote && msg.Term != m.hard.Term) || (msg.Type == MsgPreVote && msg.Term != m.hard.Term+1) {
 			s.fail("member %d sent %s in term %d while its durable term is %d",
 				m.id, msg.Type, msg.Term, m.hard.Term)
 		}

@@ -34,7 +34,10 @@ jobs:
         run: go test -race ./... -count=3 -timeout 35m
 
   campaign:
-    name: Randomized Raft schedules
+    name: Randomized Raft schedules (improved=${{ matrix.improved }})
+    strategy:
+      matrix:
+        improved: ["0", "1"]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -50,6 +53,7 @@ jobs:
       # is all that is needed to replay it.
       - name: Ten thousand schedules
         env:
+          RIVET_RAFT_IMPROVED: ${{ matrix.improved }}
           RIVET_RAFT_SEEDS: "10000"
           RIVET_RAFT_BASE_SEED: ${{ github.run_number }}00000
         run: go test ./internal/raft/ -run TestRandomizedSchedules -v -timeout 40m

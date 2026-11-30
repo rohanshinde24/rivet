@@ -34,6 +34,11 @@ const (
 
 // Config describes one member of one group.
 type Config struct {
+	// PreVote and CheckQuorum are enabled by the networked driver.
+	PreVote, CheckQuorum bool
+	// Applied is restored only from a validated committed state-machine
+	// checkpoint whose included term matches the retained durable log.
+	Applied Index
 	// ID is this member. It must appear in Peers.
 	ID NodeID
 

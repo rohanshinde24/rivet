@@ -71,10 +71,19 @@ const (
 	MsgRequestVoteResp
 	MsgAppend
 	MsgAppendResp
+	MsgSnapshot
+	MsgPreVote
+	MsgPreVoteResp
 )
 
 func (t MessageType) String() string {
 	switch t {
+	case MsgSnapshot:
+		return "InstallSnapshot"
+	case MsgPreVote:
+		return "PreVote"
+	case MsgPreVoteResp:
+		return "PreVoteResp"
 	case MsgRequestVote:
 		return "RequestVote"
 	case MsgRequestVoteResp:
@@ -91,11 +100,19 @@ func (t MessageType) String() string {
 // Message is a protocol message. It carries only what the protocol needs: no
 // deadline, address, trace identifier, or clock reading is ever a field here,
 // because anything in this struct can end up deciding an election.
+type Snapshot struct {
+	Index Index
+	Term  Term
+	Data  []byte
+}
+
 type Message struct {
-	Type MessageType
-	From NodeID
-	To   NodeID
-	Term Term
+	PreVoteTerm Term
+	Snapshot    *Snapshot
+	Type        MessageType
+	From        NodeID
+	To          NodeID
+	Term        Term
 
 	// RequestVote: the candidate's last log position, used to decide whether
 	// its log is at least as up to date as the voter's.
@@ -165,6 +182,7 @@ type StateChange struct {
 // member cannot keep after a crash, and the core cannot detect that it
 // happened, which is why the simulator asserts the order on every batch.
 type Ready struct {
+	Snapshot *Snapshot
 	// HardState is non-nil only when term or vote changed.
 	HardState *HardState
 
@@ -183,6 +201,6 @@ type Ready struct {
 
 // IsEmpty reports whether a batch asks the driver to do anything at all.
 func (r Ready) IsEmpty() bool {
-	return r.HardState == nil && len(r.Entries) == 0 && len(r.Messages) == 0 &&
+	return r.Snapshot == nil && r.HardState == nil && len(r.Entries) == 0 && len(r.Messages) == 0 &&
 		len(r.CommittedEntries) == 0 && r.StateChange == nil
 }

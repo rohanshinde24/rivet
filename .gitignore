@@ -16,3 +16,4 @@ coverage.*
 # Local engine data directories and generated evidence
 /data/
 /testdata/tmp/
+/bench-results/

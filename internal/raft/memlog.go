@@ -30,6 +30,10 @@ func NewMemoryLogWith(ents ...Entry) *MemoryLog {
 	return l
 }
 
+// NewMemoryLogAt retains the snapshot boundary as the predecessor sentinel.
+func NewMemoryLogAt(index Index, term Term) *MemoryLog {
+	return &MemoryLog{ents: []Entry{{Index: index, Term: term}}}
+}
 func (l *MemoryLog) offset() Index { return l.ents[0].Index }
 
 // all exposes the stored entries without copying, for in-package callers that

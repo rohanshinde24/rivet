@@ -49,9 +49,14 @@ type Status struct {
 // It is a value driven by a single owner, not a service. Every method here
 // runs to completion without blocking, touching a clock, or performing I/O.
 type Node struct {
-	cfg Config
-	log *raftLog
-	rng *rand.Rand
+	snapshot      *Snapshot
+	preVoting     bool
+	preVotes      map[NodeID]bool
+	active        map[NodeID]bool
+	quorumElapsed int
+	cfg           Config
+	log           *raftLog
+	rng           *rand.Rand
 
 	// Durable once the driver has written the HardState in a Ready batch.
 	term Term
@@ -92,6 +97,9 @@ func NewNode(cfg Config, log LogStore, hs HardState) (*Node, error) {
 	if log == nil {
 		return nil, errors.New("raft: log store is nil")
 	}
+	if cfg.Applied > log.LastIndex() {
+		return nil, errors.New("raft: checkpoint is beyond the durable log")
+	}
 
 	n := &Node{
 		cfg:      cfg,
@@ -104,6 +112,7 @@ func NewNode(cfg Config, log LogStore, hs HardState) (*Node, error) {
 		counters: newCounters(),
 	}
 	// Restored state is already durable, so it is not staged for writing.
+	n.log.committed, n.log.applied = cfg.Applied, cfg.Applied
 	n.resetElectionTimer()
 	return n, nil
 }
@@ -166,6 +175,7 @@ func (n *Node) step(ev Event) error {
 // until Advance reports it done.
 func (n *Node) Ready() Ready {
 	var r Ready
+	r.Snapshot = n.snapshot
 	if n.hardDirty {
 		hs := HardState{Term: n.term, Vote: n.vote}
 		r.HardState = &hs
@@ -191,6 +201,7 @@ func (n *Node) Ready() Ready {
 // meaningful once entries flow: the core then learns which of them reached
 // the log store.
 func (n *Node) Advance(r Ready) {
+	n.snapshot = nil
 	if k := len(r.Entries); k > 0 {
 		n.log.stableTo(r.Entries[k-1].Index)
 	}
@@ -207,6 +218,23 @@ func (n *Node) Advance(r Ready) {
 
 func (n *Node) tick() {
 	if n.role == Leader {
+		if n.cfg.CheckQuorum {
+			n.quorumElapsed++
+			if n.quorumElapsed >= n.cfg.ElectionTickMax {
+				count := 1
+				for _, ok := range n.active {
+					if ok {
+						count++
+					}
+				}
+				n.active = map[NodeID]bool{}
+				n.quorumElapsed = 0
+				if count < n.cfg.quorum() {
+					n.becomeFollower(n.term, None, ReasonQuorumRejected)
+					return
+				}
+			}
+		}
 		n.heartbeatElapsed++
 		if n.heartbeatElapsed >= n.cfg.HeartbeatTicks {
 			n.heartbeatElapsed = 0
@@ -224,6 +252,7 @@ func (n *Node) tick() {
 
 	n.electionElapsed++
 	if n.electionElapsed >= n.electionTimeout {
+		n.preVoting = false
 		n.campaign()
 	}
 }
@@ -249,6 +278,7 @@ func (n *Node) becomeFollower(term Term, leader NodeID, reason string) {
 		n.vote = None
 	}
 	n.role = Follower
+	n.preVoting = false
 	n.leader = leader
 	n.votes = nil
 	n.resetElectionTimer()
@@ -274,6 +304,9 @@ func (n *Node) becomeCandidate(reason string) {
 
 func (n *Node) becomeLeader() {
 	n.role = Leader
+	n.active = map[NodeID]bool{}
+	n.quorumElapsed = 0
+	n.preVoting = false
 	n.leader = n.cfg.ID
 	n.votes = nil
 	n.heartbeatElapsed = 0
@@ -307,6 +340,18 @@ func (n *Node) becomeLeader() {
 }
 
 func (n *Node) campaign() {
+	if n.cfg.PreVote && !n.preVoting {
+		n.preVoting = true
+		n.preVotes = map[NodeID]bool{n.cfg.ID: true}
+		n.resetElectionTimer()
+		for _, p := range n.cfg.Peers {
+			if p != n.cfg.ID {
+				n.send(Message{Type: MsgPreVote, To: p, LastLogIndex: n.log.lastIndex(), LastLogTerm: n.log.lastTerm()})
+			}
+		}
+		return
+	}
+	n.preVoting = false
 	// A campaign that starts before the timeout elapsed was forced, which is
 	// worth distinguishing in a trace from one the clock produced.
 	reason := ReasonTimeout
@@ -377,6 +422,11 @@ func (n *Node) maybeSendAppend(to NodeID, force bool) {
 	prevIndex := pr.Next - 1
 	prevTerm, err := n.log.term(prevIndex)
 	if err != nil {
+		if err == ErrCompacted {
+			index := n.log.store.FirstIndex() - 1
+			term, _ := n.log.store.Term(index)
+			n.send(Message{Type: MsgSnapshot, To: to, Snapshot: &Snapshot{Index: index, Term: term}})
+		}
 		// The entry this member needs is no longer held. Catching it up needs
 		// a snapshot, which arrives with the replicated shard.
 		return
@@ -455,6 +505,9 @@ func (n *Node) lastIndexOfTerm(t Term) (Index, bool) {
 func (n *Node) send(m Message) {
 	m.From = n.cfg.ID
 	m.Term = n.term
+	if m.Type == MsgPreVote {
+		m.Term = n.term + 1
+	}
 	n.counters.sent[m.Type]++
 	n.msgs = append(n.msgs, m)
 }
@@ -462,6 +515,28 @@ func (n *Node) send(m Message) {
 // --- message handling ---------------------------------------------------
 
 func (n *Node) handleMessage(m Message) {
+	if m.Type == MsgPreVote {
+		reject := m.Term < n.term || !n.candidateIsUpToDate(m) || n.role == Leader || (n.leader != None && n.electionElapsed < n.cfg.ElectionTickMin)
+		n.send(Message{Type: MsgPreVoteResp, To: m.From, Reject: reject, PreVoteTerm: m.Term})
+		return
+	}
+	if m.Type == MsgPreVoteResp {
+		if m.Term > n.term {
+			n.becomeFollower(m.Term, None, ReasonHigherTerm)
+			return
+		}
+		if n.preVoting && m.PreVoteTerm == n.term+1 && m.Term <= n.term && !m.Reject {
+			n.preVotes[m.From] = true
+			if len(n.preVotes) >= n.cfg.quorum() {
+				n.campaign()
+			}
+		}
+		return
+	}
+	if n.role == Leader && m.Term == n.term && m.Type == MsgAppendResp {
+		n.active[m.From] = true
+	}
+
 	n.counters.received[m.Type]++
 
 	switch {
@@ -496,6 +571,18 @@ func (n *Node) handleMessage(m Message) {
 		n.handleAppend(m)
 	case MsgAppendResp:
 		n.handleAppendResp(m)
+	case MsgSnapshot:
+		n.becomeFollower(m.Term, m.From, ReasonLeaderAppend)
+		if m.Snapshot == nil {
+			return
+		}
+		if m.Snapshot.Index > n.log.committed {
+			n.snapshot = m.Snapshot
+			n.log.unstable = nil
+			n.log.committed = m.Snapshot.Index
+			n.log.applied = m.Snapshot.Index
+		}
+		n.send(Message{Type: MsgAppendResp, To: m.From, MatchIndex: n.log.committed})
 	}
 }
 
