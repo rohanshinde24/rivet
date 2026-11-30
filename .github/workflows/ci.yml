@@ -74,7 +74,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # Pin the macOS image and use the standard Intel pool.
+        # Keep the same full suite on Darwin and Linux.
+        os: [ubuntu-latest, macos-26-intel]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
