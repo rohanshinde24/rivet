@@ -391,3 +391,39 @@ func TestLogsConvergeAcrossLeaderChange(t *testing.T) {
 		t.Fatalf("member 3 holds %v, want both commands in order", commands)
 	}
 }
+
+// A delayed rejection can arrive after a newer append has been acknowledged.
+// With a compacted leader log, retreating behind that acknowledgement causes
+// endless snapshots whose acknowledgements add no new match progress.
+func TestDelayedRejectionCannotStallAcknowledgedFollower(t *testing.T) {
+	for _, compact := range []bool{false, true} {
+		t.Run(fmt.Sprintf("compacted=%t", compact), func(t *testing.T) {
+			c := newCluster(t, 1, 2, 3)
+			c.campaign(1)
+			c.propose(1, "before-a")
+			c.propose(1, "before-b")
+			leader := c.peers[1]
+			matched := leader.progress[2].Match
+			if compact {
+				term, err := leader.store.Term(matched)
+				if err != nil {
+					t.Fatal(err)
+				}
+				leader.store = NewMemoryLogAt(matched, term)
+				leader.log.store = leader.store
+			}
+			// Make the next commit depend on this specific follower.
+			c.peers[3] = nil
+			r := recv(t, leader, Message{Type: MsgAppendResp, From: 2, To: 1, Term: leader.Status().Term, Reject: true, RejectHint: 1})
+			if leader.progress[2].Next <= matched {
+				t.Fatalf("delayed rejection retreated behind acknowledged index %d: %+v", matched, leader.progress[2])
+			}
+			c.inbox = append(c.inbox, r.Messages...)
+			c.pump()
+			c.propose(1, "after-reordered-rejection")
+			if leader.Status().Commit <= matched || c.peers[2].Status().Commit <= matched {
+				t.Fatal("quorum stopped committing after delayed rejection")
+			}
+		})
+	}
+}

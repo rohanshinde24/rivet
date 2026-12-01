@@ -215,6 +215,8 @@ directories. They cover leader failure, minority read/write refusal, full-cluste
 restart, retry recognition, and snapshot catch-up after compaction. Subprocess
 tests kill replicas abruptly and check that acknowledged writes survive.
 Publication-failure tests check recovery from either complete file generation.
+A targeted regression checks that delayed rejection messages cannot stall an
+already-acknowledged follower, including after leader log compaction.
 
 An exhaustive per-key checker validates bounded concurrent client histories
 against the KV model using invocation order, response order, and returned

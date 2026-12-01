@@ -734,11 +734,12 @@ func (n *Node) handleAppendResp(m Message) {
 				next = idx + 1
 			}
 		}
-		if next < 1 {
-			next = 1
-		}
-		// Only ever back up. A reordered rejection must not undo progress a
-		// later acceptance already established.
+		// An acknowledgement is durable evidence for this leader's term. A
+		// delayed rejection cannot invalidate that prefix. Backing up below
+		// Match+1 can otherwise loop forever on an already-acknowledged
+		// append or snapshot: its reply does not advance Match again.
+		next = max(next, pr.Match+1)
+		// A conflict hint can only reduce the remaining unconfirmed suffix.
 		if next < pr.Next {
 			pr.Next = next
 		}
