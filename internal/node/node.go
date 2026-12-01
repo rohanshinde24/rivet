@@ -40,6 +40,9 @@ type Config struct {
 	Listener net.Listener
 	// Tests inject dropped/duplicated/reordered traffic at the actual RPC edge.
 	filter func(raft.Message) []raft.Message
+	// Private instrumentation used by independently killable test processes.
+	snapshotHook func(string)
+	dial         func(context.Context, string) (net.Conn, error)
 }
 
 type work struct {
@@ -147,6 +150,9 @@ func Start(cfg Config) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
+	if cfg.snapshotHook != nil {
+		n.store.SetPublicationHook(cfg.snapshotHook)
+	}
 	fail := func(err error) (*Node, error) { n.store.Close(); return nil, err }
 	b, e := os.ReadFile(filepath.Join(cfg.Dir, "state.snap"))
 	if len(n.store.Snapshot()) > 0 {
@@ -187,7 +193,11 @@ func Start(cfg Config) (*Node, error) {
 		if id == cfg.ID {
 			continue
 		}
-		conn, e := grpc.NewClient(cfg.Peers[id], grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(MaxRPCBytes), grpc.MaxCallSendMsgSize(MaxRPCBytes)))
+		opts := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(MaxRPCBytes), grpc.MaxCallSendMsgSize(MaxRPCBytes))}
+		if cfg.dial != nil {
+			opts = append(opts, grpc.WithContextDialer(cfg.dial))
+		}
+		conn, e := grpc.NewClient(cfg.Peers[id], opts...)
 		if e != nil {
 			n.cancel()
 			for _, c := range n.conns {
@@ -366,6 +376,9 @@ func (n *Node) drain() error {
 			n.installed++
 			n.state = restored
 			n.checkpoint = restored.Index()
+			if n.cfg.snapshotHook != nil {
+				n.cfg.snapshotHook("install-before-ack")
+			}
 		}
 		for _, m := range r.Messages {
 			if m.Type == raft.MsgSnapshot {

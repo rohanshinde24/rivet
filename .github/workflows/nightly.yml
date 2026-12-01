@@ -18,6 +18,8 @@ jobs:
     name: Repeated deterministic runs
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    env:
+      RIVET_SNAPSHOT_ARTIFACT_DIR: ${{ github.workspace }}/snapshot-crash-artifacts
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -32,6 +34,14 @@ jobs:
 
       - name: Race detector, repeated
         run: go test -race ./... -count=3 -timeout 35m
+
+      - name: Upload snapshot crash evidence
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: snapshot-crash-traces
+          path: ${{ github.workspace }}/snapshot-crash-artifacts/
+          if-no-files-found: ignore
 
   campaign:
     name: Randomized Raft schedules (improved=${{ matrix.improved }})

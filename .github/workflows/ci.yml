@@ -91,6 +91,7 @@ jobs:
       - name: Unit, recovery and crash tests
         env:
           RIVET_E2E_ARTIFACT_DIR: ${{ runner.temp }}/rivet-e2e
+          RIVET_SNAPSHOT_ARTIFACT_DIR: ${{ runner.temp }}/rivet-snapshot-crashes
         run: go test ./... -timeout 15m
 
       - name: Upload campaign evidence on failure
@@ -98,7 +99,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: end-to-end-${{ matrix.os }}
-          path: ${{ runner.temp }}/rivet-e2e/
+          path: |
+            ${{ runner.temp }}/rivet-e2e/
+            ${{ runner.temp }}/rivet-snapshot-crashes/
           if-no-files-found: ignore
 
   race:
@@ -118,11 +121,14 @@ jobs:
       - run: go test -race -short ./... -timeout 20m
         env:
           RIVET_E2E_ARTIFACT_DIR: ${{ runner.temp }}/rivet-e2e
+          RIVET_SNAPSHOT_ARTIFACT_DIR: ${{ runner.temp }}/rivet-snapshot-crashes
 
       - name: Upload campaign evidence on failure
         if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: end-to-end-race
-          path: ${{ runner.temp }}/rivet-e2e/
+          path: |
+            ${{ runner.temp }}/rivet-e2e/
+            ${{ runner.temp }}/rivet-snapshot-crashes/
           if-no-files-found: ignore

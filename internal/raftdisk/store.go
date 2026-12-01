@@ -376,14 +376,45 @@ func SyncDir(dir string) error {
 
 // Publish atomically replaces a checkpoint, with a durable parent directory.
 func Publish(dir, name string, data []byte) error {
+	return publish(dir, name, data, nil)
+}
+
+// SetPublicationHook instruments checkpoint publication for process crash
+// tests. Set it before starting the store's owner; nil restores normal I/O.
+// The callback runs synchronously and may block at a named durability boundary.
+func (s *Store) SetPublicationHook(hook func(string)) {
+	s.publish = func(dir, name string, data []byte) error { return publish(dir, name, data, hook) }
+}
+
+func publish(dir, name string, data []byte, hook func(string)) error {
+	observe := func(stage string) {
+		if hook != nil {
+			hook(stage)
+		}
+	}
 	f, err := os.CreateTemp(dir, ".checkpoint-*")
 	if err != nil {
 		return err
 	}
 	tmp := f.Name()
 	defer os.Remove(tmp)
-	if err = writeFull(f, data, func(f *os.File, b []byte) (int, error) { return f.Write(b) }); err == nil {
+	write := func(f *os.File, b []byte) (int, error) { return f.Write(b) }
+	if hook != nil && len(data) > 1 {
+		half := len(data) / 2
+		if err = writeFull(f, data[:half], write); err == nil {
+			observe("publish-partial")
+		}
+		data = data[half:]
+	}
+	if err == nil {
+		err = writeFull(f, data, write)
+	}
+	if err == nil {
+		observe("publish-written")
 		err = f.Sync()
+		if err == nil {
+			observe("publish-file-synced")
+		}
 	}
 	err = errors.Join(err, f.Close())
 	if err != nil {
@@ -392,7 +423,12 @@ func Publish(dir, name string, data []byte) error {
 	if err = os.Rename(tmp, filepath.Join(dir, name)); err != nil {
 		return err
 	}
-	return SyncDir(dir)
+	observe("publish-renamed")
+	if err = SyncDir(dir); err != nil {
+		return err
+	}
+	observe("publish-dir-synced")
+	return nil
 }
 
 // Snapshot returns immutable-by-convention checkpoint bytes owned by the store.

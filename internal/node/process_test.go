@@ -19,9 +19,10 @@ import (
 )
 
 type processConfig struct {
-	ID    raft.NodeID
-	Peers map[raft.NodeID]string
-	Dir   string
+	ID      raft.NodeID
+	Peers   map[raft.NodeID]string
+	Dir     string
+	HookDir string
 }
 
 // The test binary serves as an actual independently killable node process.
@@ -34,7 +35,11 @@ func TestNodeProcessHelper(t *testing.T) {
 	if err := json.Unmarshal([]byte(encoded), &cfg); err != nil {
 		t.Fatal(err)
 	}
-	n, err := Start(Config{ID: cfg.ID, Peers: cfg.Peers, Dir: cfg.Dir, Cluster: "sigkill-test", Tick: 30 * time.Millisecond, CheckpointEvery: 2, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	nodeCfg := Config{ID: cfg.ID, Peers: cfg.Peers, Dir: cfg.Dir, Cluster: "sigkill-test", Tick: 30 * time.Millisecond, CheckpointEvery: 2, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	if cfg.HookDir != "" {
+		configureSnapshotCrashHelper(t, &nodeCfg, cfg.HookDir)
+	}
+	n, err := Start(nodeCfg)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -200,6 +200,7 @@ session when no ID is supplied; reuse an explicit ID for longer workloads.
 go test ./... -count=1 -timeout 5m
 go test -race -short ./... -timeout 5m
 go vet ./...
+go test ./internal/node -run '^TestSnapshotProcessCrashes$' -count=1 -v -timeout 10m
 RIVET_RAFT_SEEDS=10000 go test ./internal/raft -run TestRandomizedSchedules -count=1 -timeout 5m
 RIVET_RAFT_IMPROVED=1 RIVET_RAFT_SEEDS=10000 go test ./internal/raft -run TestRandomizedSchedules -count=1 -timeout 5m
 RIVET_E2E_SEEDS=20 RIVET_E2E_ROUNDS=24 go test ./internal/node -run '^TestEndToEndFaultCampaign$' -count=1 -v -timeout 25m
@@ -228,8 +229,8 @@ partitions, leader stop/restart, and follower outages that force snapshot
 transfer after compaction. Packet loss, duplication, and reordering overlap the
 client workload. Every three rounds it restarts all replicas, checks values and
 deletions retained from earlier rounds, and verifies a saved retry identity.
-These in-process restarts close nodes cleanly; the separate subprocess tests
-exercise actual SIGKILL failures.
+These in-process restarts close nodes cleanly. The separate snapshot crash
+matrix uses actual SIGKILL on independently running replica processes.
 
 Each round checks 36 concurrent operations and one final read on a fresh key.
 Using independent keys between rounds keeps the exhaustive search bounded;
@@ -247,6 +248,24 @@ statuses. CI uploads failure evidence; the extended nightly job uploads all
 campaign traces. To investigate one seed, set `RIVET_E2E_SEEDS=1`, the reported
 base seed, and the original round count. A seed reproduces the workload and fault
 plan; actual TCP and goroutine interleavings can differ between runs.
+
+The snapshot crash matrix covers 13 cases. For both a local checkpoint and an
+incoming snapshot installation, it kills a replica after a partial temporary
+file write, after the complete write, after file sync, after rename, and after
+parent-directory sync. Two more cases kill the sender or receiver after roughly
+64 KiB has been written to or read from a TCP connection carrying a snapshot
+larger than 1 MiB. The final case kills the receiver after installation is
+durable but before its Raft acknowledgement is queued. The test controller waits for the exact stage and
+checks that the process actually exited from SIGKILL.
+
+After each interrupted operation, the matrix recovers the replicas, abruptly
+kills and restarts the entire cluster, and checks acknowledged values,
+deletions, saved retry results, and progress on all three nodes. A receiver may
+recover a completely published snapshot directly or receive it again from the
+leader. These tests exercise process failure; they do not simulate power loss.
+The complete matrix runs in Linux and macOS CI, under the race detector, and in
+the nightly repeated suites. Set `RIVET_SNAPSHOT_ARTIFACT_DIR` to retain stage
+traces and child-process logs; CI uploads them on failure.
 
 Passing the tested executions provides evidence, not a formal proof.
 
