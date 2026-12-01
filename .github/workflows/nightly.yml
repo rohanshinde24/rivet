@@ -58,6 +58,41 @@ jobs:
           RIVET_RAFT_BASE_SEED: ${{ github.run_number }}00000
         run: go test ./internal/raft/ -run TestRandomizedSchedules -v -timeout 40m
 
+  end-to-end:
+    name: Extended TCP fault campaigns
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      RIVET_E2E_BASE_SEED: ${{ github.run_number }}00000
+      RIVET_E2E_ARTIFACT_DIR: ${{ github.workspace }}/e2e-artifacts
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          check-latest: true
+          cache: false
+
+      - name: Twenty seeds with twenty-four fault rounds each
+        env:
+          RIVET_E2E_SEEDS: "20"
+          RIVET_E2E_ROUNDS: "24"
+        run: go test ./internal/node -run '^TestEndToEndFaultCampaign$' -count=1 -v -timeout 25m
+
+      - name: Four seeds with twelve rounds under the race detector
+        env:
+          RIVET_E2E_SEEDS: "4"
+          RIVET_E2E_ROUNDS: "12"
+        run: go test -race ./internal/node -run '^TestEndToEndFaultCampaign$' -count=1 -v -timeout 10m
+
+      - name: Upload histories and fault traces
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: end-to-end-campaign-traces
+          path: ${{ github.workspace }}/e2e-artifacts/
+          if-no-files-found: warn
+
   fuzz:
     name: Fuzz ${{ matrix.target }}
     runs-on: ubuntu-latest

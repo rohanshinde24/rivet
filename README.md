@@ -202,6 +202,7 @@ go test -race -short ./... -timeout 5m
 go vet ./...
 RIVET_RAFT_SEEDS=10000 go test ./internal/raft -run TestRandomizedSchedules -count=1 -timeout 5m
 RIVET_RAFT_IMPROVED=1 RIVET_RAFT_SEEDS=10000 go test ./internal/raft -run TestRandomizedSchedules -count=1 -timeout 5m
+RIVET_E2E_SEEDS=20 RIVET_E2E_ROUNDS=24 go test ./internal/node -run '^TestEndToEndFaultCampaign$' -count=1 -v -timeout 25m
 ```
 
 The deterministic simulator checks Raft safety invariants under seeded crashes,
@@ -218,7 +219,34 @@ Publication-failure tests check recovery from either complete file generation.
 An exhaustive per-key checker validates bounded concurrent client histories
 against the KV model using invocation order, response order, and returned
 values. These end-to-end histories are separate from the 10,000-schedule Raft
-campaign. Passing the tested executions provides evidence, not a formal proof.
+campaign.
+
+The seeded TCP campaign runs three concurrent clients through repeated leader
+partitions, leader stop/restart, and follower outages that force snapshot
+transfer after compaction. Packet loss, duplication, and reordering overlap the
+client workload. Every three rounds it restarts all replicas, checks values and
+deletions retained from earlier rounds, and verifies a saved retry identity.
+These in-process restarts close nodes cleanly; the separate subprocess tests
+exercise actual SIGKILL failures.
+
+Each round checks 36 concurrent operations and one final read on a fresh key.
+Using independent keys between rounds keeps the exhaustive search bounded;
+recovery probes then check those keys across later faults and compaction. Any
+request with an unsuccessful or unknown outcome fails the campaign rather than
+being silently removed from the checked history.
+
+The normal suite runs two seeds with six rounds each; `-short` runs one seed with
+three rounds. Nightly CI runs 20 seeds with 24 rounds each (17,760 checked
+operations), followed by four seeds with 12 rounds under the race detector
+(1,776 checked operations). These counts exclude maintenance writes and recovery
+probes. Set `RIVET_E2E_BASE_SEED` to choose the starting seed and
+`RIVET_E2E_ARTIFACT_DIR` to save JSON histories, fault events, and final replica
+statuses. CI uploads failure evidence; the extended nightly job uploads all
+campaign traces. To investigate one seed, set `RIVET_E2E_SEEDS=1`, the reported
+base seed, and the original round count. A seed reproduces the workload and fault
+plan; actual TCP and goroutine interleavings can differ between runs.
+
+Passing the tested executions provides evidence, not a formal proof.
 
 ## Benchmarks
 

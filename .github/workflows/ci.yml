@@ -89,7 +89,17 @@ jobs:
       # subprocess crash matrix, the randomized model comparison, and the
       # seed corpus of every fuzz target.
       - name: Unit, recovery and crash tests
+        env:
+          RIVET_E2E_ARTIFACT_DIR: ${{ runner.temp }}/rivet-e2e
         run: go test ./... -timeout 15m
+
+      - name: Upload campaign evidence on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: end-to-end-${{ matrix.os }}
+          path: ${{ runner.temp }}/rivet-e2e/
+          if-no-files-found: ignore
 
   race:
     name: Race detector
@@ -106,3 +116,13 @@ jobs:
       # The race detector costs roughly an order of magnitude, and the full
       # campaign belongs on the nightly job where there is time for it.
       - run: go test -race -short ./... -timeout 20m
+        env:
+          RIVET_E2E_ARTIFACT_DIR: ${{ runner.temp }}/rivet-e2e
+
+      - name: Upload campaign evidence on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: end-to-end-race
+          path: ${{ runner.temp }}/rivet-e2e/
+          if-no-files-found: ignore
